@@ -1,0 +1,1 @@
+# Analiza_cen_akcji_szeregi_czasowe_w_R
