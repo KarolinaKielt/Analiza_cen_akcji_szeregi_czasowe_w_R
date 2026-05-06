@@ -1,0 +1,501 @@
+---
+title: "Projekt"
+author: "Karolina Kiełt, Emilia Kłoczko"
+date: "2024-01-30"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)
+```
+
+```{r}
+library(tseries)
+library(tidyverse)
+library(knitr)
+library(plotly)
+library(forecast)
+library(nortest)
+```
+
+# Zbiór danych 1
+
+```{r}
+dane <- get.hist.quote(instrument = "TSLA", provider = "yahoo", quote = c("Open", "Close", "High", "Low"), start = '2023-01-01',end = '2024-01-01')
+dane <- as.data.frame(dane)
+kable(head(dane))
+```
+
+Dane pochodzą ze strony <https://finance.yahoo.com>. Pobrane zostały od dnia 01-01-2023 do dnia 01-01-2024. Atrybuty danych obejmują: Open, Close, High, Low oraz daty. Łącznie dane zawierają 4 zmienne, 250 obserwacji.
+
+## Podstawowe statystyki opisowe
+
+```{r}
+kable(summary(dane), caption = 'Podstawowe statystyki opisowe')
+```
+
+## Wykres liniowy
+
+```{r}
+wyk <- plot_ly(y = dane$Close, type = 'scatter', mode = 'lines', name = 'Tesla', color = 'lightblue') %>% layout(title = 'Ceny akcji Tesli', xaxis = list(title = 'Dzień'), yaxis = list(title = 'Cena zamknięcia'))
+wyk
+```
+
+## Histogram i wykres ramka-wąsy
+
+```{r}
+old_par <- par(no.readonly=T)
+par(mfrow=c(1,2))
+hist(dane$Close, breaks=15, col=4,
+     main="Histogram cen akcji Tesli", xlab="Cena, USD", 
+     ylab="Liczebność")
+box()
+grid(col="grey", lty='dashed')
+boxplot(dane$Close, col=6, main="Ramka-wąsy dla cen akcji Tesli")
+box()
+par(old_par)
+```
+
+## Funkcja gęstości
+
+```{r}
+dens <- density(dane$Close)
+wyk1 <- plot_ly(x = ~dens$x, y = ~dens$y, type = 'scatter', mode = 'lines', name = 'Tesla', lincolor = 'dodgerblue', fill = 'tozeroy', fillcolor = 'lightblue') %>% layout(title = 'Wykres gęstości', xaxis = list(title = 'Cena zamknięcia'), yaxis = list(title = 'Gęstość'))
+wyk1
+```
+
+## Autokorelacja
+
+```{r}
+autokor <- acf(dane$Close, pl=FALSE, lag.max = 100)
+plot(autokor)
+```
+
+Z wykresu autokorelacji dla danych cen akcji Tesli na przestrzeni roku możemy zauważyć że:
+
+-   Autokorelacja dla $t=0$ wynosi $1$
+
+-   Autokorelacja dla $t=1$ wynosi $0.97$
+
+-   Autokorelacja dla $t=10$ wynosi $0.717$
+
+-   Autokorelacja dla $t=20$ wynosi $0.505$
+
+-   Autokorelacja dla $t=40$ wynosi $0.163$
+
+-   Autokorelacja dla $t=50$ wynosi $0.16$
+
+Ponieważ funkcja ACF maleje wraz ze wzrostem parametru t należy sądzić, że w badanym procesie występuje trend.
+
+```{r}
+autokor1 <- acf(diff(dane$Close), pl=FALSE, lag.max = 100)
+plot(autokor1)
+```
+
+Po zastosowaniu funkcji różnicowania szeregu czasowego trend został wyeliminowany a funkcja ACF wskazuje na występowanie miesięcznych wahań sezonowych.
+
+## Dekompozycja
+
+```{r}
+w <- ts(dane$Close, frequency = 12)
+dek <- decompose(w)
+plot(dek)
+```
+
+## Sezonowość
+
+Sezonowość wydaje się stała, nie zmienia się wraz ze wzrostem wartości szeregu czasowego.
+
+## Holt-Winters
+
+```{r}
+ts_dane <- ts(dane$Close, frequency = 12)
+dek1 <- HoltWinters(ts_dane, beta = T, gamma = T)
+plot(dek1)
+```
+
+```{r}
+HW <- HoltWinters(ts_dane, seasonal = 'additive')
+
+HW_pred <- predict(HW, 12, n.ahead = 20, prediction.interval = T, level = 0.95)
+
+plot(ts_dane, xlim = c(0, 23))
+lines(HW$fitted[,1], lty = 2, col = 'blue')
+lines(HW_pred[,1], col = 'red')
+lines(HW_pred[,2], lty = 2, col = 'orange')
+lines(HW_pred[,3], lty = 2, col = 'orange')
+```
+
+Niebieska przerywana linia to wartości dopasowane za pomocą funkcji Holta-Wintersa. 
+Czerwona linia to predykcja dla kolejnych 20 notowań.
+Pomarańczowe przerywane linie to zakres predykcji.
+
+## Trend
+
+```{r}
+ruchoma <- function(x, m, kolor){
+  t <- length(x)
+  f <- NULL
+  for(i in (m+1):t){
+    f[i] <- mean(x[(i-m):i])
+  }
+  lines((m+1):t, f[(m+1):t], lwd=2, col=kolor)
+}
+
+wykladnicza <- function(x, mi, kolor){
+  f <- NULL
+  f[1] <- x[1]
+  t <- length(x)
+  for(i in 2:t){
+    f[i] <- (1-mi)/(1-mi^i)*(x[i]+mi*(1-mi^(i-1))/(1-mi)*f[i-1])
+  }
+  lines(1:t, f, lwd=2, col=kolor)
+}
+
+plot(dane$Close, lwd = 2, type = 'l', main = 'Ceny akcji Tesli', xlab = 'Dni', ylab = 'USD')
+ruchoma(dane$Close, 12, 'red')
+wykladnicza(dane$Close, 0.9, "blue")
+```
+
+Czerwona linia: ruchoma średnia rzędu 12.
+Niebieska linia: metoda wykładniczych wag ruchomej średniej.
+
+## Aproksymacja trendu za pomocą wielomianów
+
+```{r}
+wynik <- function(szereg, stopien){
+  t <- 1:length(szereg)
+  macierz <- NULL
+  for(i in 1:stopien){
+    macierz <- cbind(macierz, t^i)}
+  
+  ramka <- data.frame(szereg, macierz)
+  model <- lm(szereg~., data=ramka)
+  return(AIC(model))}
+
+wynik(dane$Close, stopien = 1)
+
+aic <- NULL
+for (j in 1:10) {
+  aic <- c(aic, wynik(dane$Close, j))
+}
+
+aic
+i=1:10
+plot(i, aic, type="p", pch=19, main="Wartości indeksu Akaike",
+     xlab="stopień wielomianu", ylab = "wartość indeksu", col.main="#082567",
+     col.axis="#E21E13", col.lab="#00A693")
+
+
+```
+
+Najbardziej optymalny wydaje się stopień 8, na którym jest spadek AIC.
+
+```{r}
+t <- 1:length(dane$Close)
+
+mod <- lm(dane$Close ~ t + I(t^2) + I(t^3) + I(t^4) + I(t^5) + I(t^6) + I(t^7) + I(t^8))
+reszty <- mod$residuals
+summ <- summary(mod)
+
+wsp <- coef(mod)
+wsp
+predicted <- wsp[1]+wsp[2]*t+wsp[3]*t^2+wsp[4]*t^3+wsp[5]*t^4+wsp[6]*t^5+wsp[7]*t^6+wsp[8]*t^7+wsp[9]*t^8
+predicted <- mod$fitted.values
+
+plot(dane$Close, col=4, main = "Cena akcji Tesli", type="l")
+lines(t, mod$fitted.values, col=2, lwd=2)
+```
+
+## Modelowanie reszt
+
+### Korelacja
+
+```{r}
+Box.test(reszty, lag=5, type="Ljung")
+Box.test(reszty, lag=100, type="Ljung")
+plot(ecdf(reszty))
+```
+
+Na podstawie wykonanych testów odrzucamy $H_0$ o tym, że reszty są niezależne. Zatem występuje korelacja reszt.
+
+### Normalność reszt
+
+```{r}
+shapiro.test(reszty)
+lillie.test(reszty)
+ad.test(reszty)
+```
+
+Na podstawie przeprowadzonych testów nie mamy podstaw do odrzucenia $H_0$ o normalności reszt.
+
+### Stacjonarność
+
+$H_0$: szereg jest niestacjonarny.
+
+```{r}
+adf.test(dane$Close)
+```
+
+Na podstawie testu Dickeya-Fullera możemy stwierdzić, że szereg jest niestacjonarny.
+
+## ARIMA
+
+```{r}
+tsdisplay(reszty)
+```
+
+```{r}
+d <- auto.arima(dane$Close)
+d
+```
+```{r}
+plot(dane$Close, type='l', lwd=2, xlab='data')
+grid(col='red', lty=3)
+title(paste('Model ARIMA(', length(d$model$phi), ",", d$model$Delta, ",",
+            length(d$model$theta), ")", sep=""))
+tekst <- ifelse((adf.test(dane$Close))$p.value<0.05, "Szereg jest stacjonarny", "Szereg jest niestacjonarny")
+tekst
+```
+
+# Zbiór danych 2
+
+```{r}
+dane <- get.hist.quote(instrument = "META", provider = "yahoo", quote = c("Open", "Close", "High", "Low"), start = '2023-01-01',end = '2024-01-01')
+dane <- as.data.frame(dane)
+kable(head(dane))
+```
+
+Dane pochodzą ze strony <https://finance.yahoo.com>. Pobrane zostały od dnia 01-01-2023 do dnia 01-01-2024. Atrybuty danych obejmują: Open, Close, High, Low oraz daty. Łącznie dane zawierają 4 zmienne, 250 obserwacji.
+
+## Podstawowe statystyki opisowe
+
+```{r}
+kable(summary(dane), caption = 'Podstawowe statystyki opisowe')
+```
+
+## Wykres liniowy
+
+```{r}
+wyk <- plot_ly(y = dane$Close, type = 'scatter', mode = 'lines', name = 'META', color = 'lightblue') %>% layout(title = 'Ceny akcji METY', xaxis = list(title = 'Dzień'), yaxis = list(title = 'Cena zamknięcia'))
+wyk
+```
+
+## Histogram i wykres ramka-wąsy
+
+```{r}
+old_par <- par(no.readonly=T)
+par(mfrow=c(1,2))
+hist(dane$Close, breaks=15, col=4,
+     main="Histogram cen akcji METY", xlab="Cena, USD", 
+     ylab="Liczebność")
+box()
+grid(col="grey", lty='dashed')
+boxplot(dane$Close, col=6, main="Ramka-wąsy dla cen akcji METY")
+box()
+par(old_par)
+```
+
+## Funkcja gęstości
+
+```{r}
+dens <- density(dane$Close)
+wyk1 <- plot_ly(x = ~dens$x, y = ~dens$y, type = 'scatter', mode = 'lines', name = 'META', lincolor = 'dodgerblue', fill = 'tozeroy', fillcolor = 'lightblue') %>% layout(title = 'Wykres gęstości', xaxis = list(title = 'Cena zamknięcia'), yaxis = list(title = 'Gęstość'))
+wyk1
+```
+
+## Autokorelacja
+
+```{r}
+autokor <- acf(dane$Close, pl=FALSE, lag.max = 100)
+plot(autokor)
+autokor[50]
+```
+
+Z wykresu autokorelacji dla danych cen akcji Tesli na przestrzeni roku możemy zauważyć że:
+
+-   Autokorelacja dla $t=0$ wynosi $1$
+
+-   Autokorelacja dla $t=1$ wynosi $0.982$
+
+-   Autokorelacja dla $t=10$ wynosi $0.835$
+
+-   Autokorelacja dla $t=20$ wynosi $0.711$
+
+-   Autokorelacja dla $t=40$ wynosi $0.479$
+
+-   Autokorelacja dla $t=50$ wynosi $0.377$
+
+Ponieważ funkcja ACF maleje wraz ze wzrostem parametru t należy sądzić, że w badanym procesie występuje trend.
+
+```{r}
+autokor1 <- acf(diff(dane$Close), pl=FALSE, lag.max = 100)
+plot(autokor1)
+```
+
+Po zastosowaniu funkcji różnicowania szeregu czasowego trend został wyeliminowany a funkcja ACF wskazuje na występowanie miesięcznych wahań sezonowych.
+
+## Dekompozycja
+
+```{r}
+w <- ts(dane$Close, frequency = 12)
+dek <- decompose(w)
+plot(dek)
+```
+
+## Sezonowość
+
+Sezonowość wydaje się stała, nie zmienia się wraz ze wzrostem wartości szeregu czasowego.
+
+## Holt-Winters
+
+```{r}
+ts_dane <- ts(dane$Close, frequency = 12)
+dek1 <- HoltWinters(ts_dane, beta = T, gamma = T)
+plot(dek1)
+```
+
+```{r}
+HW <- HoltWinters(ts_dane, seasonal = 'additive')
+
+HW_pred <- predict(HW, 12, n.ahead = 20, prediction.interval = T, level = 0.95)
+
+plot(ts_dane, xlim = c(0, 23))
+lines(HW$fitted[,1], lty = 2, col = 'blue')
+lines(HW_pred[,1], col = 'red')
+lines(HW_pred[,2], lty = 2, col = 'orange')
+lines(HW_pred[,3], lty = 2, col = 'orange')
+```
+
+Niebieska przerywana linia to wartości dopasowane za pomocą funkcji Holta-Wintersa. 
+Czerwona linia to predykcja dla kolejnych 20 notowań.
+Pomarańczowe przerywane linie to zakres predykcji.
+
+## Trend
+
+```{r}
+ruchoma <- function(x, m, kolor){
+  t <- length(x)
+  f <- NULL
+  for(i in (m+1):t){
+    f[i] <- mean(x[(i-m):i])
+  }
+  lines((m+1):t, f[(m+1):t], lwd=2, col=kolor)
+}
+
+wykladnicza <- function(x, mi, kolor){
+  f <- NULL
+  f[1] <- x[1]
+  t <- length(x)
+  for(i in 2:t){
+    f[i] <- (1-mi)/(1-mi^i)*(x[i]+mi*(1-mi^(i-1))/(1-mi)*f[i-1])
+  }
+  lines(1:t, f, lwd=2, col=kolor)
+}
+
+plot(dane$Close, lwd = 2, type = 'l', main = 'Ceny akcji METY', xlab = 'Dni', ylab = 'USD')
+ruchoma(dane$Close, 12, 'red')
+wykladnicza(dane$Close, 0.9, "blue")
+```
+
+Czerwona linia: ruchoma średnia rzędu 12.
+Niebieska linia: metoda wykładniczych wag ruchomej średniej.
+
+## Aproksymacja trendu za pomocą wielomianów
+
+```{r}
+wynik <- function(szereg, stopien){
+  t <- 1:length(szereg)
+  macierz <- NULL
+  for(i in 1:stopien){
+    macierz <- cbind(macierz, t^i)}
+  
+  ramka <- data.frame(szereg, macierz)
+  model <- lm(szereg~., data=ramka)
+  return(AIC(model))}
+
+wynik(dane$Close, stopien = 1)
+
+aic <- NULL
+for (j in 1:10) {
+  aic <- c(aic, wynik(dane$Close, j))
+}
+
+aic
+i=1:10
+plot(i, aic, type="p", pch=19, main="Wartości indeksu Akaike",
+     xlab="stopień wielomianu", ylab = "wartość indeksu", col.main="#082567",
+     col.axis="#E21E13", col.lab="#00A693")
+
+```
+
+Najbardziej optymalny wydaje się stopień 6, na którym jest spadek AIC.
+
+```{r}
+t <- 1:length(dane$Close)
+
+mod <- lm(dane$Close ~ t + I(t^2) + I(t^3) + I(t^4) + I(t^5) + I(t^6))
+reszty <- mod$residuals
+summ <- summary(mod)
+
+wsp <- coef(mod)
+wsp
+predicted <- wsp[1]+wsp[2]*t+wsp[3]*t^2+wsp[4]*t^3+wsp[5]*t^4+wsp[6]*t^5+wsp[7]*t^6
+predicted <- mod$fitted.values
+
+plot(dane$Close, col=4, main = "Cena akcji METY", type="l")
+lines(t, mod$fitted.values, col=2, lwd=2)
+```
+
+## Modelowanie reszt
+
+### Korelacja
+
+```{r}
+Box.test(reszty, lag=5, type="Ljung")
+Box.test(reszty, lag=100, type="Ljung")
+plot(ecdf(reszty))
+```
+
+Na podstawie wykonanych testów odrzucamy $H_0$ o tym, że reszty są niezależne. Zatem występuje korelacja reszt.
+
+### Normalność reszt
+
+```{r}
+shapiro.test(reszty)
+lillie.test(reszty)
+ad.test(reszty)
+```
+
+Na podstawie przeprowadzonych testów nie mamy podstaw do odrzucenia $H_0$ o normalności reszt.
+
+### Stacjonarność
+
+$H_0$: szereg jest niestacjonarny.
+
+```{r}
+adf.test(dane$Close)
+```
+
+Na podstawie testu Dickeya-Fullera możemy stwierdzić, że szereg jest niestacjonarny.
+
+## ARIMA
+
+```{r}
+tsdisplay(reszty)
+```
+
+
+```{r}
+d <- auto.arima(dane$Close)
+d
+```
+
+```{r}
+plot(dane$Close, type='l', lwd=2, xlab='data')
+grid(col='red', lty=3)
+title(paste('Model ARIMA(', length(d$model$phi), ",", d$model$Delta, ",",
+            length(d$model$theta), ")", sep=""))
+tekst <- ifelse((adf.test(dane$Close))$p.value<0.05, "Szereg jest stacjonarny", "Szereg jest niestacjonarny")
+tekst
+```
